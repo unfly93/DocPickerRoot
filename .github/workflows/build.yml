@@ -1,0 +1,66 @@
+name: Build DocPickerRoot (RootHide macOS arm64e New ABI)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies & RootHide Theos
+        run: |
+          brew install ldid dpkg xz
+          git clone --recursive https://github.com/roothide/theos.git "$HOME/theos"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          echo "$HOME/theos/bin" >> "$GITHUB_PATH"
+          "$HOME/theos/bin/install-sdk" latest
+
+      - name: Build RootHide .deb (Apple Xcode arm64e New ABI)
+        run: |
+          umask 0022
+          chmod 644 DocPickerRoot.plist control Makefile Tweak.x
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide
+
+      - name: Verify arm64e New ABI (0x80000000) & __cfstring PAC auth
+        run: |
+          otool -hv .theos/obj/DocPickerRoot.dylib
+          otool -L .theos/obj/DocPickerRoot.dylib
+          python3 - <<'PY'
+          import struct
+          data = open(".theos/obj/arm64e/DocPickerRoot.dylib", "rb").read()
+          magic, cputype, cpusub, filetype, ncmds, sizeofcmds, flags, _ = struct.unpack_from("<8I", data, 0)
+          print(f"arm64e Mach-O: magic={hex(magic)} cputype={hex(cputype)} cpusubtype={hex(cpusub)}")
+          assert (cpusub & 0x80000000) != 0, f"NOT new arm64e ABI! cpusubtype={hex(cpusub)}"
+          # Locate __cfstring section and inspect first entry's isa chained fixup
+          off = 32
+          cf_off = cf_size = 0
+          for _ in range(ncmds):
+              cmd, cmdsize = struct.unpack_from("<II", data, off)
+              if cmd == 0x19: # LC_SEGMENT_64
+                  nsects = struct.unpack_from("<I", data, off + 64)[0]
+                  soff = off + 72
+                  for _ in range(nsects):
+                      sectname = data[soff:soff+16].split(b"\0", 1)[0].decode()
+                      if sectname == "__cfstring":
+                          _, _, _, cf_size, cf_off = struct.unpack_from("<16s16sQQI", data, soff)
+                      soff += 80
+              off += cmdsize
+          assert cf_off and cf_size >= 32, "Missing __cfstring section"
+          isa, flags_q, ptr_q, length_q = struct.unpack_from("<4Q", data, cf_off)
+          print(f"__cfstring[0]: isa=0x{isa:016x} flags=0x{flags_q:x} ptr=0x{ptr_q:016x} len={length_q}")
+          assert (isa >> 62) == 3, f"__cfstring isa is NOT auth-bound (expected top 2 bits == 0b11)! isa=0x{isa:016x}"
+          print("OK: Verified arm64e PTRAUTH new ABI (0x80) and PAC-authenticated __cfstring isa!")
+          PY
+          dpkg-deb -I packages/*.deb
+          dpkg-deb -c packages/*.deb
+
+      - name: Upload .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DocPickerRoot-roothide-deb
+          path: packages/*.deb

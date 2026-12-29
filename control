@@ -1,0 +1,9 @@
+Package: com.unfly.docpickerroot
+Name: DocPickerRoot
+Version: 1.0.1
+Architecture: iphoneos-arm64e
+Description: Force iOS document pickers and Files app to open at "On My iPhone" root directory instead of the last visited folder (iOS 16.5 RootHide).
+Maintainer: unfly
+Author: unfly
+Section: Tweaks
+Depends: mobilesubstrate (>= 0.9.5000)
